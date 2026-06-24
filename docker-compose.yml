@@ -1,0 +1,83 @@
+﻿x-airflow-common: &airflow-common
+  image: apache/airflow:2.8.1
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres-airflow:5432/airflow
+    AIRFLOW__CORE__FERNET_KEY: ''
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    _PIP_ADDITIONAL_REQUIREMENTS: "pandas sqlalchemy psycopg2-binary pyarrow openpyxl"
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./logs:/opt/airflow/logs
+    - ./plugins:/opt/airflow/plugins
+    - ./scripts:/opt/airflow/scripts
+    - ./data:/opt/airflow/data
+    - ./sql:/opt/airflow/sql
+  depends_on:
+    postgres-airflow:
+      condition: service_healthy
+
+services:
+
+  postgres-airflow:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+    volumes:
+      - pgdata-airflow:/var/lib/postgresql/data
+
+# DESPUÉS ✅
+  # DESPUÉS ✅
+  postgres-analitico:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: analitico_user
+      POSTGRES_PASSWORD: analitico_pass
+      POSTGRES_DB: datamart_analitico
+    ports:
+      - "5435:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "analitico_user", "-d", "datamart_analitico"]
+      interval: 10s
+      retries: 5
+    volumes:
+      - pgdata-analitico:/var/lib/postgresql/data
+      - ./sql/create_analitico.sql:/docker-entrypoint-initdb.d/init.sql
+
+  airflow-init:
+    <<: *airflow-common
+    command: bash -c "airflow db migrate && airflow users create -u admin -p admin -f Admin -l User -r Admin -e admin@datamart.com && airflow connections add analitico_db --conn-type postgres --conn-host postgres-analitico --conn-login analitico_user --conn-password analitico_pass --conn-port 5432 --conn-schema datamart_analitico && airflow variables set BATCH_SIZE 10000 && airflow variables set LOG_LEVEL INFO && airflow variables set PIPELINE_ENV development"
+    restart: on-failure
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    restart: unless-stopped
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "8081:8080"
+    restart: unless-stopped
+
+  pgadmin:
+    image: dpage/pgadmin4
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@datamart.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+    ports:
+      - "5051:80"
+    depends_on:
+      - postgres-analitico
+
+volumes:
+  pgdata-airflow:
+  pgdata-analitico:
